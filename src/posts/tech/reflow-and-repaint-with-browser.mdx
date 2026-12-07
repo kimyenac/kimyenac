@@ -1,0 +1,983 @@
+---
+slug: reflow-and-repaint-with-browser
+title: Reflow 와 Repaint 그리고 렌더링 성능 최적화
+date: 2026-12-05
+description: Reflow 와 Repaint 의 발생 원리와 브라우저 렌더링 성능을 최적화하는 방법에 대해 알아봅니다.
+category: cs
+tag: tech
+---
+
+지난 포스팅에서는 브라우저가 HTML 과 CSS 를 전달받아 실제 화면을 그리는 과정인 Critical Rendering Path 에 대해 알아보았는데요.
+이번에는 화면이 최초로 그려진 이후, DOM 이나 CSS 가 변경되었을 때 브라우저 내부에서는 어떤 일이 발생하는지 알아보려고 합니다. <br /> <br />
+
+프론트엔드 개발을 하다 보면 애니메이션이 끊기거나 스크롤이 버벅이는 등의 성능 문제를 마주할 수 있습니다.
+이러한 문제는 JavaScript 의 실행 비용뿐 아니라 브라우저의 렌더링 비용과도 관련이 있습니다. <br /> <br />
+
+이번에는 Reflow 와 Repaint 의 발생 원리와 차이점,
+그리고 불필요한 렌더링 작업을 줄이기 위한 최적화 방법에 대해 정리해 보려고 합니다. <br /> <br />
+
+브라우저의 전체적인 렌더링 과정은
+[Critical Rendering Path 이해하기](https://kimyenac.com/tech/critical-rendering-path-with-browser)에서 정리했으니 참고해 주세요.
+
+<br />
+
+---
+
+<br />
+
+# Reflow 와 Repaint 란?
+
+브라우저는 최초로 화면을 구성한 이후에도 DOM 이나 CSS 가 변경되면 변경된 내용을 화면에 반영해야 합니다.
+이때 변경되는 속성에 따라 다시 수행해야 하는 렌더링 작업이 달라집니다. <br /> <br />
+
+<b>Reflow</b> 는 요소의 크기와 위치 등 레이아웃 정보를 다시 계산하는 작업을 의미합니다.
+반면 <b>Repaint</b> 는 요소의 색상이나 배경 등 시각적 표현이 변경되었을 때 다시 그리는 작업을 의미합니다. <br /> <br />
+
+예를 들어 다음 코드를 살펴보겠습니다.
+```javascript
+const button = document.querySelector("button");
+
+// Reflow 를 유발할 수 있는 변경
+button.style.width = "200px";
+
+// Repaint 를 유발할 수 있는 변경
+button.style.backgroundColor = "blue";
+```
+
+<br />
+
+첫 번째 코드는 버튼의 너비를 변경하기 때문에 버튼 자체뿐 아니라 주변 요소의 위치에도 영향을 줄 수 있습니다.
+따라서 브라우저는 레이아웃을 다시 계산해야 할 수 있습니다. <br /> <br />
+
+반면 두 번째 코드는 버튼의 크기와 위치에는 영향을 주지 않고 시각적인 표현만 변경하기 때문에,
+일반적으로 Layout 없이 Paint 작업을 수행할 수 있습니다. <br /> <br />
+
+즉, 두 작업의 가장 큰 차이는 <b>요소의 기하학적인 정보 (크기와 위치) 를 다시 계산해야 하는지 여부</b>입니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# CSS 속성에 따른 렌더링 과정의 차이
+
+모든 CSS 속성이 동일한 렌더링 비용을 발생시키는 것은 아닙니다.
+변경되는 속성에 따라 Layout, Paint, Composite 중 필요한 작업만 수행할 수 있습니다. <br /> <br />
+
+대표적인 세 가지 경우를 살펴보겠습니다.
+
+<br />
+
+### Layout 이 필요한 경우
+
+요소의 크기나 위치에 영향을 주는 속성이 변경되면 레이아웃을 다시 계산해야 할 수 있습니다.
+```text
+Style → Layout → Paint → Composite
+```
+
+<br />
+
+대표적인 속성은 다음과 같습니다.
+
+- width, height
+- margin, padding
+- top, left
+- font-size
+- display
+- border-width
+
+<br />
+
+예를 들어 리스트의 첫 번째 요소 높이가 변경되면 이후에 배치된 요소들의 위치도 변경될 수 있습니다.
+따라서 하나의 요소를 변경하더라도 주변 요소들의 레이아웃까지 다시 계산해야 할 수 있습니다.
+
+<br />
+
+### Paint 가 필요한 경우
+
+요소의 크기와 위치는 유지되지만 시각적인 표현이 변경되는 경우입니다.
+```text
+Style → Paint → Composite
+```
+
+<br />
+
+대표적인 속성은 다음과 같습니다.
+
+- color
+- background-color
+- border-color
+- box-shadow
+- outline-color
+
+<br />
+
+이러한 속성들은 일반적으로 레이아웃에 영향을 주지 않기 때문에 Layout 작업을 생략할 수 있습니다.
+다만 변경되는 영역이 넓거나 복잡한 시각 효과가 적용되어 있다면 Paint 역시 성능에 영향을 줄 수 있습니다.
+
+<br />
+
+### Composite 중심으로 처리할 수 있는 경우
+
+이미 그려진 레이어의 위치나 투명도 등을 변경하는 경우,
+적절한 조건에서는 Layout 과 Paint 작업을 생략할 수 있습니다.
+```text
+Style → Composite
+```
+
+<br />
+
+대표적인 속성은 다음과 같습니다.
+
+- transform
+- opacity
+
+<br />
+
+이미 래스터화된 레이어를 재사용할 수 있다면 새로운 레이아웃 계산이나 페인팅 작업 없이 화면을 갱신할 수 있습니다. <br /> <br />
+
+CSS 속성별로 어떤 렌더링 작업이 발생하는지는 [CSS Triggers](https://csstriggers.com/)에서도 참고할 수 있습니다.
+다만 브라우저의 구현과 최적화 방식은 계속 변화하기 때문에 실제 동작은 Chrome DevTools 등을 통해 확인하는 것이 좋습니다. <br /> <br />
+
+위 렌더링 흐름 역시 이해를 돕기 위해 단순화한 구조이며,
+실제로는 Rasterization 이나 레이어 갱신 등의 작업이 추가될 수 있습니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# Reflow 는 왜 성능에 영향을 줄까?
+
+브라우저의 레이아웃 계산은 하나의 요소만을 대상으로 하는 작업이 아닐 수 있습니다.
+HTML 요소들은 부모와 자식 관계를 가지며, 각 요소의 크기와 위치는 주변 요소의 영향을 받을 수 있기 때문입니다. <br /> <br />
+
+예를 들어 다음과 같은 구조가 있다고 가정하겠습니다.
+```html
+<div class="container">
+  <div class="item">Item 1</div>
+  <div class="item">Item 2</div>
+  <div class="item">Item 3</div>
+</div>
+```
+
+```css
+.container {
+  display: flex;
+  flex-direction: column;
+}
+
+.item {
+  height: 100px;
+}
+```
+
+<br />
+
+위 구조에서 첫 번째 요소의 높이를 변경해 보겠습니다.
+```javascript
+const item = document.querySelector(".item");
+
+item.style.height = "200px";
+```
+
+<br />
+
+첫 번째 요소의 높이가 100px 에서 200px 로 변경되면 두 번째와 세 번째 요소의 위치도 변경됩니다.
+```text
+변경 전                  변경 후
+
+┌──────────────┐        ┌──────────────┐
+│ Item 1       │        │              │
+│ 100px        │        │ Item 1       │
+├──────────────┤        │ 200px        │
+│ Item 2       │        │              │
+│ 100px        │        ├──────────────┤
+├──────────────┤        │ Item 2       │
+│ Item 3       │        │ 100px        │
+│ 100px        │        ├──────────────┤
+└──────────────┘        │ Item 3       │
+                        │ 100px        │
+                        └──────────────┘
+```
+
+<br />
+
+이처럼 하나의 요소가 변경되더라도 레이아웃 관계에 따라 여러 요소의 크기와 위치를 다시 계산해야 할 수 있습니다. <br /> <br />
+
+다만 Reflow 가 발생한다고 해서 항상 문서 전체의 레이아웃을 다시 계산하는 것은 아닙니다.
+브라우저는 변경된 영역을 추적하고 필요한 범위의 레이아웃만 계산하도록 최적화합니다. <br /> <br />
+
+따라서 Reflow 의 성능 비용은 단순히 발생 횟수뿐 아니라,
+<b>레이아웃 계산의 범위와 복잡도</b>에 따라서도 달라집니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# 브라우저는 DOM 변경 즉시 화면을 다시 그릴까?
+
+다음과 같은 JavaScript 코드가 있다고 가정하겠습니다.
+```javascript
+const box = document.querySelector(".box");
+
+box.style.width = "200px";
+box.style.height = "200px";
+box.style.padding = "20px";
+```
+
+<br />
+
+위 코드에서는 레이아웃에 영향을 주는 속성을 세 번 변경하고 있습니다.
+그렇다면 브라우저는 Layout 작업을 세 번 수행할까요? <br /> <br />
+
+반드시 그렇지는 않습니다. <br /> <br />
+
+브라우저는 성능 최적화를 위해 DOM 이나 스타일이 변경될 때마다 즉시 레이아웃을 계산하기보다는,
+변경 사항을 기록해 두었다가 필요한 시점에 한꺼번에 처리할 수 있습니다.
+```text
+width 변경
+     ↓
+height 변경
+     ↓
+padding 변경
+     ↓
+렌더링 갱신 시점
+     ↓
+Style Calculation
+     ↓
+Layout
+     ↓
+Paint
+     ↓
+Composite
+```
+
+<br />
+
+즉, 여러 DOM 변경을 하나의 렌더링 갱신 과정에서 처리하여 불필요한 계산을 줄일 수 있습니다.
+이러한 최적화 덕분에 DOM 을 여러 번 변경하더라도 반드시 변경 횟수만큼 Reflow 가 발생하지는 않습니다. <br /> <br />
+
+하지만 이러한 최적화가 제대로 이루어지지 못하는 경우도 있는데요.
+대표적인 경우가 Forced Synchronous Layout 입니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# Forced Synchronous Layout
+
+Forced Synchronous Layout 은 브라우저가 예정된 렌더링 갱신 시점까지 기다리지 못하고,
+JavaScript 실행 도중 동기적으로 레이아웃을 계산해야 하는 상황을 의미합니다. <br /> <br />
+
+다음 코드를 살펴보겠습니다.
+```javascript
+const box = document.querySelector(".box");
+
+box.style.width = "200px";
+
+const width = box.offsetWidth;
+
+console.log(width);
+```
+
+<br />
+
+먼저 box 의 width 를 변경했습니다.
+이 시점에서 브라우저는 기존 레이아웃 정보가 더 이상 유효하지 않을 수 있다는 것을 인지합니다. <br /> <br />
+
+이후 offsetWidth 를 통해 요소의 실제 너비를 조회하고 있는데요.
+offsetWidth 는 현재 요소의 레이아웃 정보를 기반으로 값을 반환해야 하기 때문에 변경된 스타일이 반영된 값을 계산해야 합니다. <br /> <br />
+
+따라서 아직 레이아웃 계산이 이루어지지 않았다면 JavaScript 실행 도중 동기적으로 Layout 작업을 수행할 수 있습니다.
+```text
+JavaScript 실행
+       ↓
+width 변경 (DOM Write)
+       ↓
+레이아웃 정보 무효화
+       ↓
+offsetWidth 조회 (DOM Read)
+       ↓
+Style / Layout 강제 계산
+       ↓
+계산된 너비 반환
+       ↓
+JavaScript 실행 재개
+```
+
+<br />
+
+이러한 동작을 <b>Forced Synchronous Layout 또는 Forced Reflow</b> 라고 부릅니다. <br /> <br />
+
+여기서 중요한 점은 offsetWidth 를 조회한다고 해서 항상 Layout 작업이 발생하는 것은 아니라는 것입니다.
+기존 레이아웃 정보가 유효하다면 브라우저는 이미 계산된 값을 반환할 수 있습니다. <br /> <br />
+
+문제가 되는 경우는 레이아웃에 영향을 주는 변경이 발생한 이후 최신 레이아웃 정보를 즉시 조회하는 경우입니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# Layout 을 강제로 발생시킬 수 있는 API
+
+프론트엔드 개발을 하면서 요소의 크기나 위치를 확인하기 위해 다음과 같은 DOM API 를 자주 사용하는데요.
+```javascript
+element.offsetWidth;
+element.offsetHeight;
+
+element.offsetTop;
+element.offsetLeft;
+
+element.clientWidth;
+element.clientHeight;
+
+element.scrollWidth;
+element.scrollHeight;
+
+element.getBoundingClientRect();
+```
+
+<br />
+
+위 API 들은 요소의 실제 레이아웃 정보를 필요로 합니다.
+따라서 레이아웃 정보가 무효화된 상태에서 호출하면 브라우저가 동기적으로 레이아웃을 계산할 수 있습니다. <br /> <br />
+
+또한 getComputedStyle 을 사용하는 경우에도 최신 스타일 정보가 필요하기 때문에 스타일 재계산이 발생할 수 있으며,
+조회하는 속성과 브라우저의 상태에 따라 Layout 작업까지 발생할 수 있습니다.
+```javascript
+const style = window.getComputedStyle(element);
+
+console.log(style.width);
+```
+
+<br />
+
+그렇다고 이러한 API 의 사용을 무조건 피해야 하는 것은 아닙니다.
+툴팁의 위치를 계산하거나 요소의 실제 크기를 기반으로 UI 를 구성하는 등 레이아웃 정보를 조회해야 하는 상황은 존재합니다. <br /> <br />
+
+중요한 것은 API 자체가 아니라 <b>DOM 을 변경하고 레이아웃 정보를 조회하는 순서와 빈도</b>입니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# Layout Thrashing
+
+Layout Thrashing 은 DOM 변경과 레이아웃 정보 조회가 반복적으로 이루어지면서,
+강제 동기 레이아웃이 연속적으로 발생하는 현상을 의미합니다. <br /> <br />
+
+예를 들어 여러 요소의 너비를 각각 10px 씩 증가시키는 코드가 있다고 가정하겠습니다.
+```javascript
+const items = document.querySelectorAll(".item");
+
+items.forEach((item) => {
+  const width = item.offsetWidth;
+
+  item.style.width = `${width + 10}px`;
+});
+```
+
+<br />
+
+위 코드는 각 요소의 너비를 조회한 뒤 조회한 값을 기반으로 새로운 너비를 설정하고 있습니다.
+(각 요소의 box-sizing 이 border-box 라고 가정하겠습니다.) <br /> <br />
+
+기능적으로는 문제가 없어 보이지만 반복문 내부에서 DOM Read 와 DOM Write 가 교차하여 발생하고 있습니다.
+```text
+Item 1 : Read → Write
+                  ↓
+Item 2 : Read → Write
+                  ↓
+Item 3 : Read → Write
+                  ↓
+Item 4 : Read → Write
+```
+
+<br />
+
+첫 번째 요소의 너비를 변경하면 레이아웃 정보가 무효화될 수 있습니다.
+이후 두 번째 요소의 offsetWidth 를 조회하면 브라우저는 최신 레이아웃 정보를 반환하기 위해 Layout 을 수행할 수 있습니다. <br /> <br />
+
+이러한 과정이 반복되면 다음과 같은 흐름이 발생할 수 있습니다.
+```text
+Read → Write
+         ↓
+       Layout 정보 무효화
+         ↓
+Read → Forced Layout → Write
+                         ↓
+                       Layout 정보 무효화
+                         ↓
+Read → Forced Layout → Write
+```
+
+<br />
+
+결과적으로 브라우저가 여러 변경 사항을 한꺼번에 처리할 수 있었음에도 JavaScript 실행 도중 레이아웃 계산을 반복하게 됩니다. <br /> <br />
+
+특히 반복문에서 처리하는 요소가 많아질수록 불필요한 레이아웃 계산으로 인한 성능 저하가 커질 수 있습니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# DOM Read 와 Write 를 분리하여 최적화하기
+
+앞서 살펴본 Layout Thrashing 을 방지하는 대표적인 방법은 DOM Read 와 DOM Write 를 분리하는 것입니다. <br /> <br />
+
+기존 코드에서는 각 요소의 크기를 조회한 직후 해당 요소의 스타일을 변경하고 있었습니다.
+```javascript
+const items = document.querySelectorAll(".item");
+
+items.forEach((item) => {
+  const width = item.offsetWidth;
+
+  item.style.width = `${width + 10}px`;
+});
+```
+
+<br />
+
+이를 다음과 같이 변경할 수 있습니다.
+```javascript
+const items = Array.from(
+  document.querySelectorAll(".item")
+);
+
+// DOM Read
+const widths = items.map((item) => item.offsetWidth);
+
+// DOM Write
+items.forEach((item, index) => {
+  item.style.width = `${widths[index] + 10}px`;
+});
+```
+
+<br />
+
+먼저 모든 요소의 너비를 조회하고, 조회가 완료된 이후 모든 요소의 스타일을 변경하도록 구성했습니다.
+```text
+기존 방식
+
+Read → Write → Read → Write → Read → Write
+
+
+개선 방식
+
+Read → Read → Read → Write → Write → Write
+```
+
+<br />
+
+이렇게 하면 스타일 변경으로 인해 무효화된 레이아웃 정보를 반복적으로 조회하는 상황을 줄일 수 있습니다.
+이를 통해 브라우저가 여러 스타일 변경을 한꺼번에 처리할 수 있도록 유도할 수 있습니다. <br /> <br />
+
+다만 모든 DOM Read 를 먼저 수행하는 방식이 항상 기존 코드와 동일한 결과를 보장하는 것은 아닙니다.
+앞선 요소의 스타일 변경 결과가 다음 요소의 크기 계산에 필요한 경우라면 읽기와 쓰기의 순서를 변경하면서 동작 자체가 달라질 수 있기 때문입니다. <br /> <br />
+
+따라서 요소 간 레이아웃 의존성을 고려하여 적용해야 합니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# requestAnimationFrame 을 활용한 최적화
+
+브라우저에서 애니메이션을 구현할 때 setTimeout 이나 setInterval 을 사용할 수도 있지만,
+requestAnimationFrame 을 활용하는 방법도 있습니다. <br /> <br />
+
+requestAnimationFrame 은 브라우저의 다음 화면 갱신 전에 콜백을 실행하도록 요청하는 API 입니다.
+```javascript
+const box = document.querySelector(".box");
+
+const duration = 1000;
+const distance = 300;
+
+let startTime;
+
+function animate(timestamp) {
+  if (startTime === undefined) {
+    startTime = timestamp;
+  }
+
+  const elapsed = timestamp - startTime;
+  const progress = Math.min(elapsed / duration, 1);
+
+  box.style.transform = `translateX(${distance * progress}px)`;
+
+  if (progress < 1) {
+    requestAnimationFrame(animate);
+  }
+}
+
+requestAnimationFrame(animate);
+```
+
+<br />
+
+위 코드는 브라우저의 화면 갱신 시점에 맞춰 요소의 transform 값을 변경하고 있습니다.
+또한 프레임마다 일정한 픽셀을 이동시키는 것이 아니라 콜백으로 전달받은 timestamp 를 기반으로 이동 거리를 계산하고 있습니다. <br /> <br />
+
+이를 통해 모니터의 주사율이 달라지거나 프레임이 지연되더라도 경과 시간을 기준으로 애니메이션을 진행할 수 있습니다.
+
+<br />
+
+### Frame Budget
+
+60Hz 환경에서는 일반적으로 약 16.67ms 마다 새로운 화면을 표시할 기회가 생깁니다.
+```text
+60Hz  : 1000ms / 60  = 약 16.67ms
+120Hz : 1000ms / 120 = 약 8.33ms
+144Hz : 1000ms / 144 = 약 6.94ms
+```
+
+<br />
+
+브라우저는 이러한 프레임 간격 내에서 JavaScript 실행, 스타일 계산, Layout, Paint 등의 작업을 처리해야 합니다.
+실제로는 브라우저 자체의 작업 시간도 필요하기 때문에 애플리케이션이 사용할 수 있는 시간은 이보다 적을 수 있습니다. <br /> <br />
+
+만약 JavaScript 실행이나 레이아웃 계산에 너무 많은 시간이 소요된다면 다음 화면 갱신 시점을 놓칠 수 있습니다.
+이러한 현상이 반복되면 사용자는 애니메이션이나 스크롤이 끊기는 것처럼 느끼게 됩니다. <br /> <br />
+
+다만 <b>requestAnimationFrame 을 사용한다고 해서 Reflow 나 Layout Thrashing 이 자동으로 방지되는 것은 아닙니다.</b>
+콜백 내부에서 DOM Read 와 DOM Write 를 반복하면 여전히 강제 동기 레이아웃이 발생할 수 있습니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# transform 과 will-change
+
+지난 포스팅에서 transform 과 opacity 는 적절한 조건에서 Layout 이나 Paint 없이 Composite 중심으로 처리될 수 있다고 설명했는데요.
+이번에는 이러한 특성을 실제 성능 최적화에 어떻게 활용할 수 있는지 알아보겠습니다. <br /> <br />
+
+먼저 요소를 이동시키는 애니메이션을 구현한다고 가정하겠습니다.
+```css
+/* left 를 활용한 애니메이션 */
+.box {
+  position: relative;
+  left: 0;
+  transition: left 0.3s;
+}
+
+.box:hover {
+  left: 100px;
+}
+```
+
+```css
+/* transform 을 활용한 애니메이션 */
+.box {
+  transform: translateX(0);
+  transition: transform 0.3s;
+}
+
+.box:hover {
+  transform: translateX(100px);
+}
+```
+
+<br />
+
+두 코드 모두 시각적으로는 요소를 오른쪽으로 100px 이동시키지만 브라우저 내부에서 수행하는 작업은 다를 수 있습니다. <br /> <br />
+
+left 를 변경하는 경우 Layout 작업이 발생할 수 있는 반면,
+transform 은 일반적인 문서 흐름에서 요소가 차지하는 레이아웃 공간을 변경하지 않기 때문에 Composite 중심으로 처리할 수 있습니다. <br /> <br />
+
+다만 실제로 요소가 차지하는 레이아웃 공간까지 변경해야 하는 경우라면 transform 으로 대체할 수 없기 때문에 UI 의 요구사항에 맞춰 선택해야 합니다.
+
+<br />
+
+### will-change
+
+will-change 는 특정 CSS 속성이 변경될 가능성이 있다는 것을 브라우저에 미리 알려주는 속성입니다.
+```css
+.box {
+  will-change: transform;
+}
+```
+
+<br />
+
+위와 같이 설정하면 브라우저는 transform 속성이 변경될 가능성을 고려하여 필요한 최적화를 미리 준비할 수 있습니다.
+예를 들어 브라우저가 해당 요소를 별도의 합성 레이어로 구성할 수도 있습니다. <br /> <br />
+
+그렇다면 모든 애니메이션 요소에 will-change 를 적용하는 것이 좋을까요? <br /> <br />
+
+그렇지 않습니다. 별도의 레이어를 관리하기 위해 추가적인 메모리와 리소스가 필요할 수 있기 때문입니다.
+will-change 를 과도하게 사용하면 오히려 성능이 저하될 수 있습니다. <br /> <br />
+
+따라서 <b>will-change 는 성능 문제가 확인된 요소에 제한적으로 적용하는 것이 좋으며, 최적화를 보장하는 속성이 아닌 브라우저에 전달하는 힌트</b>라는 점을 기억해야 합니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# 레이아웃 계산 범위 줄이기
+
+지금까지는 불필요한 레이아웃 계산 횟수를 줄이는 방법에 대해 알아보았는데요.
+레이아웃 계산이 필요한 경우에도 계산 범위를 줄여 성능을 개선할 수 있습니다.
+
+<br />
+
+### CSS Containment
+
+CSS Containment 는 특정 요소의 내부 구조가 외부 요소에 미치는 영향을 제한할 수 있도록 제공하는 기능입니다.
+```css
+.card {
+  contain: layout;
+}
+```
+
+<br />
+
+위와 같이 설정하면 브라우저는 해당 요소의 내부 레이아웃을 독립적으로 처리할 수 있는 조건을 확보하게 됩니다.
+다만 요소 자체의 크기가 변경되는 경우에는 여전히 외부 레이아웃에 영향을 줄 수 있습니다. <br /> <br />
+
+contain 속성은 layout 외에도 size, style, paint 등의 값을 지원합니다.
+각 값에 따라 제한하는 범위와 동작 방식이 다르기 때문에 기존 UI 에 미치는 영향을 확인한 뒤 적용해야 합니다.
+
+<br />
+
+### content-visibility
+
+content-visibility 는 브라우저가 특정 요소의 콘텐츠에 대한 렌더링 작업을 생략할 수 있도록 하는 CSS 속성입니다.
+```css
+.section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 500px;
+}
+```
+
+<br />
+
+content-visibility: auto 를 적용하면 브라우저는 현재 사용자에게 표시할 필요가 없는 콘텐츠의 Layout 과 Paint 등의 작업을 생략할 수 있습니다.
+따라서 긴 문서나 많은 콘텐츠를 포함하는 페이지에서 렌더링 비용을 줄이는 데 도움이 될 수 있습니다. <br /> <br />
+
+contain-intrinsic-size 는 콘텐츠 렌더링이 생략된 상태에서 사용할 크기를 지정할 수 있으며,
+예상 크기를 설정하여 스크롤 중 레이아웃이 크게 변경되는 현상을 줄이는 데 도움이 됩니다. <br /> <br />
+
+다만 실제 콘텐츠의 크기와 예상 크기가 다르면 레이아웃이 변경될 수 있기 때문에 적절한 값을 설정하는 것이 중요합니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# Chrome DevTools 로 Layout Thrashing 확인하기
+
+앞서 살펴본 DOM Read 와 DOM Write 의 순서가 실제 성능에 어떤 영향을 주는지 확인해 보겠습니다. <br /> <br />
+
+다음과 같이 1,000 개의 요소를 생성하고,
+DOM Read 와 DOM Write 를 교차하여 수행하는 방식과 분리하여 수행하는 방식을 비교할 수 있도록 구성했습니다.
+```html
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Layout Thrashing Test</title>
+
+    <style>
+      .item {
+        box-sizing: border-box;
+        width: 100px;
+        height: 10px;
+        margin-bottom: 2px;
+        background-color: steelblue;
+      }
+    </style>
+  </head>
+
+  <body>
+    <button id="bad">Layout Thrashing</button>
+    <button id="good">Optimized</button>
+    <button id="reset">Reset</button>
+
+    <div id="container"></div>
+
+    <script>
+      const container = document.querySelector("#container");
+
+      const fragment = document.createDocumentFragment();
+
+      for (let i = 0; i < 1000; i++) {
+        const item = document.createElement("div");
+
+        item.className = "item";
+        fragment.appendChild(item);
+      }
+
+      container.appendChild(fragment);
+
+      const items = Array.from(
+        document.querySelectorAll(".item")
+      );
+
+      // DOM Read 와 Write 를 반복하는 방식
+      document.querySelector("#bad").onclick = () => {
+        const start = performance.now();
+
+        items.forEach((item) => {
+          const width = item.offsetWidth;
+
+          item.style.width = `${width + 10}px`;
+        });
+
+        // 마지막 변경에 대한 레이아웃 계산까지 포함
+        void container.offsetHeight;
+
+        console.log(
+          "Layout Thrashing:",
+          performance.now() - start,
+          "ms"
+        );
+      };
+
+      // DOM Read 와 Write 를 분리하는 방식
+      document.querySelector("#good").onclick = () => {
+        const start = performance.now();
+
+        const widths = items.map(
+          (item) => item.offsetWidth
+        );
+
+        items.forEach((item, index) => {
+          item.style.width = `${widths[index] + 10}px`;
+        });
+
+        // 동일한 조건에서 비교하기 위해 Layout 정보 조회
+        void container.offsetHeight;
+
+        console.log(
+          "Optimized:",
+          performance.now() - start,
+          "ms"
+        );
+      };
+
+      document.querySelector("#reset").onclick = () => {
+        items.forEach((item) => {
+          item.style.width = "100px";
+        });
+      };
+    </script>
+  </body>
+</html>
+```
+
+<br />
+
+실습 방법은 다음과 같습니다. <br /> <br />
+
+첫 번째, Chrome 에서 HTML 파일을 실행합니다. <br />
+두 번째, 개발자 도구를 열고 Performance 탭으로 이동합니다. <br />
+세 번째, Record 를 시작한 뒤 Layout Thrashing 버튼을 클릭합니다. <br />
+네 번째, Record 를 종료하고 Main Thread 의 작업을 확인합니다. <br />
+다섯 번째, Reset 버튼을 클릭하고 화면 갱신이 완료된 이후 Optimized 버튼에 대해서도 동일하게 측정합니다. <br /> <br />
+
+두 방식에서 확인할 내용은 다음과 같습니다.
+
+- Layout 작업의 발생 횟수
+- Layout 작업에 소요된 시간
+- JavaScript 실행에 소요된 시간
+- Forced Reflow 발생 여부
+
+<br />
+
+Layout Thrashing 방식에서는 DOM Read 와 DOM Write 가 반복되기 때문에 여러 번의 Layout 작업이 발생할 수 있습니다.
+반면 Optimized 방식에서는 모든 레이아웃 정보를 먼저 조회한 뒤 스타일을 변경하기 때문에 반복적인 강제 레이아웃 작업을 줄일 수 있습니다. <br /> <br />
+
+위 예제에서는 두 방식의 측정 조건을 맞추기 위해 마지막에 offsetHeight 를 조회하여 보류된 레이아웃 계산까지 측정하도록 구성했습니다.
+다만 performance.now() 를 통해 측정한 시간에는 이후에 발생하는 Paint 나 Composite 등의 전체 렌더링 비용이 포함되지는 않습니다. <br /> <br />
+
+따라서 단순히 JavaScript 실행 시간만 비교하기보다는 Performance 패널을 통해 실제 렌더링 작업을 함께 확인하는 것이 중요합니다.
+
+<br />
+
+### Paint Flashing 을 활용한 확인
+
+Chrome DevTools 에서는 Paint 가 발생하는 영역도 시각적으로 확인할 수 있습니다. <br /> <br />
+
+개발자 도구에서 Command Menu 를 열고 Show Rendering 을 검색한 뒤,
+Rendering 패널에서 Paint flashing 을 활성화하면 다시 그려지는 영역을 초록색으로 확인할 수 있습니다. <br /> <br />
+
+이를 활용하면 특정 UI 를 변경했을 때 예상보다 넓은 영역에서 Paint 작업이 발생하는지 확인할 수 있습니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# React 에서도 Layout Thrashing 이 발생할까?
+
+React 는 컴포넌트의 렌더링 결과를 비교하여 필요한 DOM 변경을 수행합니다.
+하지만 React 를 사용한다고 해서 브라우저의 Reflow 나 Layout Thrashing 이 자동으로 방지되는 것은 아닙니다. <br /> <br />
+
+예를 들어 useLayoutEffect 내부에서 DOM 의 크기를 변경한 뒤 실제 레이아웃 정보를 조회하는 작업을 반복한다면 강제 동기 레이아웃이 발생할 수 있습니다.
+```tsx
+useLayoutEffect(() => {
+  const elements = document.querySelectorAll<HTMLElement>(
+    ".item"
+  );
+
+  elements.forEach((element) => {
+    element.style.width = "200px";
+
+    console.log(element.offsetWidth);
+  });
+}, []);
+```
+
+<br />
+
+useLayoutEffect 는 React 가 DOM 을 변경한 이후 브라우저가 화면을 다시 그리기 전에 실행되기 때문에,
+내부에서 수행하는 작업이 오래 걸리면 화면 갱신 자체가 지연될 수 있습니다. <br /> <br />
+
+따라서 DOM 측정이 필요한 경우에도 읽기와 쓰기를 분리하거나,
+실제로 필요한 요소에 대해서만 측정하는 등의 최적화를 고려해야 합니다. <br /> <br />
+
+또한 React 의 memo 나 useMemo 등을 활용하여 불필요한 컴포넌트 렌더링을 줄이는 것과
+브라우저의 Layout 및 Paint 작업을 줄이는 것은 서로 다른 관점의 최적화입니다. <br /> <br />
+
+React 의 렌더링 시점과 useEffect, useLayoutEffect 의 차이는
+[useEffect 와 useLayoutEffect with React](https://kimyenac.com/tech/react-useeffect-and-uselayouteffect)에서 정리했으니 참고해 주세요.
+
+<br /> <br />
+
+---
+
+<br />
+
+# 면접 예상 질문
+
+이번에 공부한 내용을 바탕으로 면접에서 나올 수 있는 질문들을 정리해 보았습니다.
+
+<br />
+
+### Q1. Reflow 와 Repaint 의 차이는 무엇인가요?
+
+Reflow 는 요소의 크기와 위치 등 레이아웃 정보를 다시 계산하는 작업이며,
+Repaint 는 요소의 시각적인 표현을 다시 그리는 작업입니다. <br /> <br />
+
+예를 들어 width 나 height 를 변경하면 Reflow 가 발생할 수 있지만,
+background-color 만 변경하면 일반적으로 Layout 없이 Paint 작업이 발생할 수 있습니다.
+
+<br />
+
+### Q2. Reflow 가 발생하면 항상 전체 페이지의 레이아웃을 다시 계산하나요?
+
+그렇지 않습니다. 브라우저는 변경된 영역을 추적하여 필요한 범위의 레이아웃만 다시 계산하도록 최적화합니다. <br /> <br />
+
+다만 부모와 자식 요소 간의 레이아웃 관계에 따라 변경의 영향이 주변 요소로 전파될 수 있기 때문에,
+레이아웃 계산의 범위와 복잡도에 따라 성능 비용이 달라질 수 있습니다.
+
+<br />
+
+### Q3. Forced Synchronous Layout 이란 무엇인가요?
+
+DOM 이나 스타일을 변경한 이후 최신 레이아웃 정보를 조회할 때,
+브라우저가 JavaScript 실행 도중 동기적으로 레이아웃을 계산해야 하는 상황을 의미합니다. <br /> <br />
+
+대표적으로 요소의 width 를 변경한 직후 offsetWidth 나 getBoundingClientRect 를 호출하는 경우 발생할 수 있습니다.
+
+<br />
+
+### Q4. Layout Thrashing 이란 무엇이며 어떻게 해결할 수 있나요?
+
+DOM 변경과 레이아웃 정보 조회가 반복적으로 이루어지면서 강제 동기 레이아웃이 연속적으로 발생하는 현상입니다. <br /> <br />
+
+이를 해결하기 위해 DOM Read 와 DOM Write 를 분리하여,
+필요한 레이아웃 정보를 먼저 조회한 뒤 스타일 변경을 한꺼번에 수행할 수 있습니다.
+
+<br />
+
+### Q5. requestAnimationFrame 을 사용하면 Reflow 를 방지할 수 있나요?
+
+그렇지 않습니다. requestAnimationFrame 은 브라우저의 화면 갱신 시점에 맞춰 콜백을 실행할 수 있도록 하는 API 입니다. <br /> <br />
+
+콜백 내부에서 레이아웃에 영향을 주는 속성을 변경하거나 DOM Read 와 DOM Write 를 반복하면 여전히 Reflow 나 Layout Thrashing 이 발생할 수 있습니다.
+
+<br />
+
+### Q6. will-change 를 모든 애니메이션 요소에 적용하면 성능이 개선되나요?
+
+그렇지 않습니다. will-change 는 특정 속성이 변경될 가능성을 브라우저에 미리 알려주는 힌트입니다. <br /> <br />
+
+브라우저가 별도의 레이어를 구성하는 등의 최적화를 수행할 수 있지만,
+과도하게 사용하면 추가적인 메모리와 리소스가 필요하기 때문에 오히려 성능이 저하될 수 있습니다.
+
+<br />
+
+### Q7. React 의 Re-render 를 줄이면 브라우저의 Reflow 도 줄어드나요?
+
+반드시 그렇지는 않습니다. React 의 Re-render 는 컴포넌트의 UI 를 계산하는 과정이며,
+브라우저의 Reflow 는 실제 요소의 레이아웃 정보를 다시 계산하는 과정입니다. <br /> <br />
+
+React 의 불필요한 렌더링을 줄이는 것은 JavaScript 실행 비용을 줄이는 데 도움이 될 수 있지만,
+실제 브라우저의 렌더링 비용은 DOM 변경 여부와 변경되는 속성에 따라 달라집니다.
+
+<br /> <br />
+
+---
+
+<br />
+
+# 마무리
+
+이번에는 Reflow 와 Repaint 의 발생 원리부터 불필요한 렌더링 작업을 줄이기 위한 최적화 방법까지 알아보았습니다. <br /> <br />
+
+핵심 내용을 정리하면 다음과 같습니다. <br /> <br />
+
+첫 번째, Reflow 는 요소의 크기와 위치를 다시 계산하는 작업이며 Repaint 는 시각적인 표현을 다시 그리는 작업입니다. <br />
+두 번째, 브라우저는 여러 DOM 변경을 한꺼번에 처리하여 불필요한 렌더링 작업을 줄일 수 있습니다. <br />
+세 번째, DOM 변경 직후 레이아웃 정보를 조회하면 Forced Synchronous Layout 이 발생할 수 있습니다. <br />
+네 번째, DOM Read 와 DOM Write 가 반복되면 Layout Thrashing 이 발생할 수 있습니다. <br />
+다섯 번째, DOM Read 와 DOM Write 를 분리하거나 적절한 CSS 속성을 활용하여 렌더링 비용을 줄일 수 있습니다. <br />
+여섯 번째, React 의 렌더링 최적화와 브라우저의 렌더링 최적화는 구분하여 이해해야 합니다. <br /> <br />
+
+이번에 공부하면서 중요하다고 생각한 점은 단순히 Reflow 를 발생시키는 CSS 속성을 피하는 것이 아니라,
+브라우저가 어떤 시점에 어떤 범위의 작업을 수행하는지 이해하는 것이었습니다. <br /> <br />
+
+Reflow 와 Repaint 는 화면을 구성하기 위해 필요한 작업이기 때문에 무조건 발생하지 않도록 하는 것이 최적화의 목적은 아닙니다.
+<b>불필요하게 반복되는 렌더링 작업을 줄이고, 필요한 작업의 비용을 최소화하는 것</b>이 중요합니다. <br /> <br />
+
+다음 포스팅에서는 JavaScript 의 메모리 관리 방식인 Garbage Collection 에 대해 알아보고,
+자동으로 메모리를 관리하는 JavaScript 에서도 Memory Leak 이 발생하는 이유와 이를 확인하는 방법에 대해 정리해 보려고 합니다.
+
+<br /> <br />
+
+---
+
+<br /> <br />
+
+# Reference
+
+- [https://web.dev/articles/rendering-performance](https://web.dev/articles/rendering-performance)
+- [https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing](https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing)
+- [https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame](https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame)
+- [https://developer.mozilla.org/en-US/docs/Web/CSS/will-change](https://developer.mozilla.org/en-US/docs/Web/CSS/will-change)
+- [https://developer.mozilla.org/en-US/docs/Web/CSS/contain](https://developer.mozilla.org/en-US/docs/Web/CSS/contain)
+- [https://developer.mozilla.org/en-US/docs/Web/CSS/content-visibility](https://developer.mozilla.org/en-US/docs/Web/CSS/content-visibility)
+- [https://developer.chrome.com/docs/devtools/performance/overview](https://developer.chrome.com/docs/devtools/performance/overview)
+- [https://react.dev/reference/react/useLayoutEffect](https://react.dev/reference/react/useLayoutEffect)
